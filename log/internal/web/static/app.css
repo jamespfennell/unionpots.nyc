@@ -405,7 +405,18 @@ details.disclosure.inline { margin-top: 0; }
 .viewer-share:hover { background: rgb(255 255 255 / 0.1); }
 .photo-add input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
 .photo-add:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
-.photo-add.busy { opacity: 0.6; pointer-events: none; }
+/* A photo still uploading: faded, with a spinner, or "Couldn't upload"
+   with Retry and ✕ underneath if it failed. */
+.pending-photo { position: relative; aspect-ratio: var(--aspect); border-radius: 4px; background: var(--hover); }
+.photo-grid li.pending img { opacity: 0.45; }
+.pending:not([data-state="failed"]) .pending-photo::after {
+  content: ""; position: absolute; top: 50%; left: 50%; width: 1.25rem; height: 1.25rem; margin: -0.625rem 0 0 -0.625rem;
+  border: 2px solid var(--ink); border-right-color: transparent; border-radius: 50%; animation: photo-spin 0.9s linear infinite;
+}
+@keyframes photo-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pending .pending-photo::after { animation: none; } }
+.pending-failed { display: none; font-family: var(--sans); font-size: 0.8rem; color: var(--danger); }
+.pending[data-state="failed"] .pending-failed { display: block; }
 
 /* App ideas: a list; each idea is edited in place. */
 .idea-new { margin-bottom: 1.5rem; }

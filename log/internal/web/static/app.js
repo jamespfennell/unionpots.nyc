@@ -340,63 +340,199 @@
     if (t.matches && t.matches('input[type="radio"][name="action"]')) syncChoice(t.form);
   });
 
-  // Photos: each chosen photo is uploaded on its own request (phone photos
-  // are large), with progress next to the heading. Each response is the
-  // updated photos section, swapped in once all are done.
+  // Photos: chosen photos join one queue, uploaded one at a time, each on
+  // its own request (phone photos are large). The queue lives here rather
+  // than in the page, so it carries on while you move around the app (htmx
+  // swaps pages, it never reloads them). A piece's photos section shows its
+  // queued photos straight away, faded until each is saved, with a count by
+  // the heading; a photo that fails stays there with Retry and ✕. Leaving
+  // the app with photos still queued asks first.
+  var uploads = []; // {piece, file, url, state: "waiting" | "sending" | "failed", error, final, li}
+  var added = {};   // piece → photos saved since its queue was last empty
+  var sending = false;
+
+  function photoSection(piece) {
+    return document.querySelector('[data-photos][data-piece="' + piece + '"]');
+  }
+
+  function plural(n) { return n + (n === 1 ? " photo" : " photos"); }
+
   document.addEventListener("change", function (e) {
     var input = e.target;
     var form = input.matches && input.matches('input[type="file"]') && input.closest("form[data-photo-upload]");
     if (!form || !input.files.length) return;
-    var files = Array.prototype.slice.call(input.files);
-    var section = form.closest("[data-photos]");
-    var status = section.querySelector("[data-photo-status]");
-    var label = form.querySelector(".photo-add");
-    label.classList.add("busy");
-    input.disabled = true;
-    var html = null, failed = [];
-    function say(text, state) {
-      status.textContent = text;
-      if (state) status.dataset.state = state; else delete status.dataset.state;
-    }
-    function next(i) {
-      if (i === files.length) return finish();
-      say(files.length > 1 ? "Uploading " + (i + 1) + " of " + files.length + "…" : "Uploading…");
-      var body = new FormData();
-      body.append("photos", files[i]);
-      fetch(form.action, { method: "POST", headers: { "X-Photos": "1" }, body: body })
-        .then(function (r) {
-          return r.text().then(function (t) {
-            if (r.ok) html = t;
-            else failed.push(r.status === 400 ? t.trim() : files[i].name + ": couldn’t upload.");
-          });
+    var piece = form.closest("[data-photos]").dataset.piece;
+    Array.prototype.forEach.call(input.files, function (file) {
+      uploads.push({ piece: piece, file: file, url: URL.createObjectURL(file), state: "waiting" });
+    });
+    input.value = "";
+    showUploads(piece);
+    sendNext();
+  });
+
+  function sendNext() {
+    if (sending) return;
+    var u = uploads.find(function (u) { return u.state === "waiting"; });
+    if (!u) return;
+    sending = true;
+    u.state = "sending";
+    var body = new FormData();
+    body.append("photos", u.file);
+    fetch("/pieces/" + u.piece + "/photos", { method: "POST", headers: { "X-Photos": "1" }, body: body })
+      .then(function (r) {
+        return r.text().then(function (t) {
+          if (r.ok) return saved(u);
+          u.state = "failed";
+          u.final = r.status === 400; // not a photo, too large: trying again won't help
+          u.error = u.final ? t.trim() : u.file.name + ": couldn’t upload.";
+        });
+      })
+      .catch(function () {
+        u.state = "failed";
+        u.error = u.file.name + ": couldn’t upload. Check your connection.";
+      })
+      .then(function () {
+        sending = false;
+        showUploads(u.piece);
+        sendNext();
+      });
+  }
+
+  // saved takes an uploaded photo off the queue and, if its piece is on
+  // screen, swaps in the section with the photo in it (fetched afresh, as
+  // you may have moved between the piece and its edit page meanwhile).
+  function saved(u) {
+    uploads.splice(uploads.indexOf(u), 1);
+    added[u.piece] = (added[u.piece] || 0) + 1;
+    var section = photoSection(u.piece);
+    var done = Promise.resolve();
+    if (section) {
+      done = fetch("/pieces/" + u.piece + "/photos" + (section.hasAttribute("data-edit") ? "?edit=1" : ""), { headers: { "X-Photos": "1" } })
+        .then(function (r) { return r.ok ? r.text() : null; })
+        .then(function (html) {
+          var now = photoSection(u.piece);
+          if (!html || !now) return;
+          var tmp = document.createElement("div");
+          tmp.innerHTML = html.trim();
+          var fresh = tmp.firstElementChild;
+          now.replaceWith(fresh);
+          if (window.htmx) htmx.process(fresh);
         })
-        .catch(function () { failed.push(files[i].name + ": couldn’t upload. Check your connection."); })
-        .then(function () { next(i + 1); });
+        .catch(function () {});
     }
-    function finish() {
-      var target = section;
-      if (html) {
-        var tmp = document.createElement("div");
-        tmp.innerHTML = html.trim();
-        target = tmp.firstElementChild;
-        section.replaceWith(target);
-        if (window.htmx) htmx.process(target);
-      } else {
-        label.classList.remove("busy");
-        input.disabled = false;
-      }
-      input.value = "";
-      var st = target.querySelector("[data-photo-status]");
-      if (failed.length) {
-        st.textContent = failed.join(" ");
-        st.dataset.state = "error";
-      } else {
-        st.textContent = files.length > 1 ? "Added " + files.length + " photos" : "Added";
-        st.dataset.state = "saved";
-        setTimeout(function () { st.textContent = ""; delete st.dataset.state; }, 2500);
-      }
+    return done.then(function () { URL.revokeObjectURL(u.url); });
+  }
+
+  // showUploads puts a piece's queued photos and the upload status into its
+  // photos section, if it's on screen.
+  function showUploads(piece) {
+    var section = photoSection(piece);
+    if (!section) return;
+    var mine = uploads.filter(function (u) { return u.piece === piece; });
+    var grid = section.querySelector(".photo-grid");
+    if (!grid && mine.length) {
+      grid = document.createElement("ul");
+      grid.className = "photo-grid";
+      section.querySelector("h2").after(grid);
     }
-    next(0);
+    if (grid) {
+      // Also clears copies left in a page htmx restored from its history.
+      grid.querySelectorAll("[data-pending]").forEach(function (li) { li.remove(); });
+      mine.forEach(function (u) { grid.appendChild(pendingTile(u)); });
+      if (!grid.children.length) grid.remove();
+    }
+
+    var status = section.querySelector("[data-photo-status]");
+    var active = mine.filter(function (u) { return u.state !== "failed"; }).length;
+    var errors = mine.filter(function (u) { return u.state === "failed"; }).map(function (u) { return u.error; });
+    var parts = [];
+    if (active) {
+      parts.push("Uploading " + plural(active) + "…");
+    } else if (added[piece]) {
+      parts.push("Added " + plural(added[piece]) + (errors.length ? "." : ""));
+      added[piece] = 0;
+    }
+    clearTimeout(status._fade);
+    if (errors.length) {
+      status.textContent = parts.concat(errors).join(" ");
+      status.dataset.state = "error";
+    } else if (parts.length) {
+      status.textContent = parts[0];
+      if (active) {
+        delete status.dataset.state;
+      } else {
+        status.dataset.state = "saved";
+        status._fade = setTimeout(function () { status.textContent = ""; delete status.dataset.state; }, 2500);
+      }
+    } else if (status.dataset.state !== "saved") {
+      status.textContent = "";
+      delete status.dataset.state;
+    }
+  }
+
+  // pendingTile is a queued photo's place in the grid: the photo from the
+  // phone itself (a grey box if the browser can't show it), faded, with a
+  // spinner, or Retry and ✕ if it failed.
+  function pendingTile(u) {
+    if (!u.li) {
+      var li = u.li = document.createElement("li");
+      li.className = "pending";
+      li.dataset.pending = "";
+      li._upload = u;
+      li.style.setProperty("--aspect", "1");
+      var frame = document.createElement("div");
+      frame.className = "pending-photo";
+      var name = document.createElement("span");
+      name.className = "visually-hidden";
+      name.textContent = u.file.name;
+      var img = new Image();
+      img.alt = "";
+      img.onload = function () {
+        if (img.naturalWidth) li.style.setProperty("--aspect", (img.naturalWidth / img.naturalHeight).toFixed(4));
+      };
+      img.onerror = function () { img.remove(); };
+      img.src = u.url;
+      frame.append(name, img);
+      var failed = document.createElement("div");
+      failed.className = "pending-failed";
+      failed.innerHTML = '<span>Couldn’t upload</span> <button class="link-button" type="button" data-upload-retry>Retry</button>' +
+        ' <button class="link-button" type="button" data-upload-cancel aria-label="Don’t upload this photo">✕</button>';
+      li.append(frame, failed);
+    }
+    u.li.dataset.state = u.state;
+    u.li.querySelector("[data-upload-retry]").hidden = !!u.final;
+    return u.li;
+  }
+
+  document.addEventListener("click", function (e) {
+    var button = e.target.closest && e.target.closest("[data-upload-retry], [data-upload-cancel]");
+    if (!button) return;
+    var li = button.closest("[data-pending]");
+    var u = li && li._upload;
+    if (!u || u.state !== "failed") return;
+    if (button.hasAttribute("data-upload-retry")) {
+      u.state = "waiting";
+      u.error = null;
+    } else {
+      uploads.splice(uploads.indexOf(u), 1);
+      URL.revokeObjectURL(u.url);
+    }
+    showUploads(u.piece);
+    sendNext();
+  });
+
+  // A photos section that appears (a page swapped in, one restored from
+  // history, the section after removing a photo) gets the queued photos.
+  function showAllUploads(root) {
+    var sections = root.matches && root.matches("[data-photos]") ? [root] : root.querySelectorAll("[data-photos]");
+    Array.prototype.forEach.call(sections, function (s) { showUploads(s.dataset.piece); });
+  }
+  document.addEventListener("htmx:historyRestore", function () { showAllUploads(document); });
+
+  window.addEventListener("beforeunload", function (e) {
+    if (!uploads.length) return;
+    e.preventDefault();
+    e.returnValue = ""; // older browsers need this to ask
   });
 
   // Clay pills: one clay unless "Multiple clays" is ticked. This runs in
@@ -502,6 +638,7 @@
 
   function init(root) {
     root.querySelectorAll("[data-share-photo]").forEach(prepareShare);
+    showAllUploads(root);
     root.querySelectorAll("form").forEach(function (f) {
       if (f.querySelector("[data-show-for]")) syncChoice(f);
     });

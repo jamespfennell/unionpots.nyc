@@ -20,8 +20,8 @@ type PhotoBackup interface {
 	DeletePhoto(ctx context.Context, p photos.Photo) error
 }
 
-// maxPhotosPerRequest bounds one upload. The page sends one photo per
-// request; this is for the no-JavaScript form.
+// maxPhotosPerRequest bounds one upload. The page's script sends one photo
+// per request, in the background; this is for the no-JavaScript form.
 const maxPhotosPerRequest = 10
 
 // addPhotos stores uploaded photos ("photos" files) for a piece. From the
@@ -97,6 +97,20 @@ func (s *Server) addPhoto(ctx context.Context, pieceID int64, part *multipart.Pa
 	}
 	_, err = s.Store.AddPhoto(ctx, pieceID, p.SHA256, p.Ext, p.Width, p.Height)
 	return err
+}
+
+// photosSection answers with a piece's photos section: the page's script
+// fetches it after each upload, so the section shows the new photo whichever
+// page (the piece or its edit page) is open by then.
+func (s *Server) photosSection(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	if _, err := s.Store.GetPiece(r.Context(), id); err != nil {
+		return err
+	}
+	return s.photosResponse(w, r, id)
 }
 
 // deletePhoto removes a photo from a piece, from disk and from backup

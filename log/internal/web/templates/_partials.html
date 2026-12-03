@@ -101,10 +101,11 @@
 {{end}}
 
 {{/* Photos of a piece: thumbnails (tap for the viewer) and an upload
-     button. The script uploads each chosen photo and swaps in this section
-     again; without it the form posts and the page reloads. */}}
+     button. The script queues the chosen photos, shows them here faded
+     until each is uploaded, and swaps in this section again; without it the
+     form posts and the page reloads. */}}
 {{define "photos"}}
-<section class="photos" id="photos" data-photos>
+<section class="photos" id="photos" data-photos data-piece="{{.PieceID}}"{{if .Edit}} data-edit{{end}}>
   <h2>Photos <span class="save-status" data-photo-status aria-live="polite"></span></h2>
   {{if .Photos}}
   <ul class="photo-grid">

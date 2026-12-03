@@ -105,6 +105,27 @@ func TestPhotoUploadServeAndRemove(t *testing.T) {
 	if rec.Code != 200 || !strings.HasPrefix(strings.TrimSpace(rec.Body.String()), `<section class="photos"`) || !strings.Contains(rec.Body.String(), "Remove</button>") {
 		t.Fatalf("script upload: %d %s", rec.Code, rec.Body)
 	}
+	// The script fetches the section after each upload, for the page that's
+	// open by then; without the script it's the piece page.
+	for target, remove := range map[string]bool{"/pieces/120/photos": false, "/pieces/120/photos?edit=1": true} {
+		req := httptest.NewRequest("GET", target, nil)
+		req.Header.Set("X-Photos", "1")
+		req.AddCookie(a.cookie)
+		rec := httptest.NewRecorder()
+		a.h.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.HasPrefix(strings.TrimSpace(body), `<section class="photos" id="photos" data-photos data-piece="120"`) ||
+			strings.Contains(body, "Remove</button>") != remove || strings.Contains(body, "data-edit") != remove || strings.Count(body, "_600.jpg") != 3 {
+			t.Fatalf("section %s: %d %s", target, rec.Code, body)
+		}
+	}
+	if rec := a.do("GET", "/pieces/120/photos", nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/pieces/120" {
+		t.Fatalf("section without script: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := a.do("GET", "/pieces/999/photos", nil); rec.Code != 404 {
+		t.Fatalf("section of a missing piece: %d", rec.Code)
+	}
+
 	rec = a.upload("/pieces/120/photos", true, map[string][]byte{"notes.txt": []byte("hello")})
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "notes.txt isn’t a photo") || strings.Contains(rec.Body.String(), "<html") {
 		t.Fatalf("bad upload: %d %s", rec.Code, rec.Body)

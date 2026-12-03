@@ -94,21 +94,25 @@ func (s *Store) Ingest(data []byte) (Photo, error) {
 	}); err != nil {
 		return Photo{}, err
 	}
-	for _, size := range []int{ThumbSize, DisplaySize} {
-		if err := s.writeDerived(p, img, size); err != nil {
-			return Photo{}, err
-		}
+	// The thumbnail is made from the display copy: much quicker than from
+	// the full-size photo, and it looks the same.
+	display, err := s.writeDerived(p, img, DisplaySize)
+	if err != nil {
+		return Photo{}, err
+	}
+	if _, err := s.writeDerived(p, display, ThumbSize); err != nil {
+		return Photo{}, err
 	}
 	return p, nil
 }
 
 // writeDerived writes the copy of img that fits in size×size (never
-// enlarged), as a JPEG without metadata.
-func (s *Store) writeDerived(p Photo, img image.Image, size int) error {
+// enlarged), as a JPEG without metadata, and returns it.
+func (s *Store) writeDerived(p Photo, img image.Image, size int) (image.Image, error) {
 	if img.Bounds().Dx() > size || img.Bounds().Dy() > size {
 		img = imaging.Fit(img, size, size, imaging.Lanczos)
 	}
-	return writeOnce(s.path(p.DerivedPath(size)), func(f *os.File) error {
+	return img, writeOnce(s.path(p.DerivedPath(size)), func(f *os.File) error {
 		return imaging.Encode(f, img, imaging.JPEG, imaging.JPEGQuality(85))
 	})
 }
@@ -166,7 +170,7 @@ func (s *Store) ServablePath(name string) string {
 		return ""
 	}
 	size, _ := strconv.Atoi(m[2])
-	if s.writeDerived(Photo{SHA256: m[1]}, img, size) != nil {
+	if _, err := s.writeDerived(Photo{SHA256: m[1]}, img, size); err != nil {
 		return ""
 	}
 	return path
